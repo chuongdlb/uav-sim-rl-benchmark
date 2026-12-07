@@ -1,0 +1,110 @@
+# diff harness/cpu/trainers/ablation_train.407ddf05.py labelflip/pas/ablation_train.py
+466c466
+<     def __init__(self, env, sim, scenario, reward_mode="dnorm", course_params=None):
+---
+>     def __init__(self, env, sim, scenario, reward_mode="dnorm", course_params=None, kill_as_termination=False):
+469a470,472
+>         # label flip (prereg/labelflip/PREREG.md): False (the default) leaves the env's flags exactly as every reported run trained on them.
+>         self.kill_as_termination = bool(kill_as_termination)
+>         self.n_kill_relabelled = self.n_end_env_terminated = self.n_end_env_truncated = 0
+497a501,503
+>         if self.kill_as_termination:
+>             self._k_t = 0
+>             self._k_T = course_horizon(self.unwrapped, self.sim)
+580a587,595
+>         if self.kill_as_termination:
+>             self._k_t += 1
+>             self.n_end_env_terminated += int(bool(term))
+>             self.n_end_env_truncated += int(bool(trunc))
+>             t2, r2 = kill_flags(bool(term), bool(trunc), self._k_t, self._k_T)
+>             if (t2, r2) != (bool(term), bool(trunc)):
+>                 self.n_kill_relabelled += 1
+>                 info["harm_kill_relabelled"] = True
+>             term, trunc = t2, r2
+581a597,658
+> 
+> 
+> def kill_flags(terminated, truncated, t, T):
+>     """The C1 label switch (prereg/c1/PREREG_c1_kill_as_termination.md), pure. With `--kill_as_termination` ON an env TRUNCATION that comes BEFORE the env's own horizon is a kill (tilt, bounds, arena)
+>     and is emitted as a TERMINATION; the timeout (t >= T) stays a truncation and a termination stays a termination. `t` = steps taken including this one, `T` = course_horizon(env). Same split as course_flags."""
+>     if truncated and not terminated and t < T:
+>         return True, False
+>     return terminated, truncated
+> 
+> 
+> def _find_harmonized(env):
+>     """The HarmonizedReward instance inside a wrapper chain (None if there is none)."""
+>     seen = 0
+>     while env is not None and seen < 32:
+>         if isinstance(env, HarmonizedReward):
+>             return env
+>         env, seen = getattr(env, "env", None), seen + 1
+>     return None
+> 
+> 
+> def _label_read(venv, names):
+>     """{name: [value of env 0, env 1, ...]} of the HarmonizedReward of EVERY env of a vec env. An in-process vec env (DummyVecEnv) is read through its wrapper chains;
+>     a vec env whose envs live in child processes (SubprocVecEnv: the pas path) is asked with get_attr, which walks the child's wrapper chain. A missing attribute raises."""
+>     envs = getattr(venv, "envs", None)
+>     if envs:
+>         ws = [_find_harmonized(e) for e in envs]
+>         if any(w is None for w in ws):
+>             raise LookupError("no HarmonizedReward in a wrapper chain")
+>         return {n: [getattr(w, n) for w in ws] for n in names}
+>     return {n: list(venv.get_attr(n)) for n in names}
+> 
+> 
+> def label_switch_record(args, train_env, eval_env):
+>     """meta.json "label_switch" for a run that set the switch (None for a default run, whose meta keeps its exact key set). What the run asked for, and what it flew,
+>     read back off the live objects of every training env and every evaluation env. Never raises."""
+>     if not getattr(args, "kill_as_termination", False):
+>         return None
+>     rec = {"requested": {"kill_as_termination": True}, "live": {}, "errors": []}
+>     names = ["kill_as_termination", "n_kill_relabelled", "n_end_env_terminated", "n_end_env_truncated"]
+>     for tag, venv in (("train", train_env), ("eval", eval_env)):
+>         try:
+>             v = _label_read(venv, names)
+>             rec["live"][tag + "_flag"] = [bool(x) for x in v["kill_as_termination"]]
+>             for k in names[1:]:
+>                 rec["live"][tag + "_" + k + "_per_env"] = [int(x) for x in v[k]]
+>                 rec["live"][tag + "_" + k] = int(sum(v[k]))
+>         except Exception as e:                   # noqa: BLE001  (never fail a finished run over provenance)
+>             rec["errors"].append(f"{tag} env: {type(e).__name__}: {e}")
+>     return rec
+> 
+> 
+> def check_label_switch_args(args):
+>     """Return an error message for an unusable label switch invocation, else None."""
+>     if not getattr(args, "kill_as_termination", False):
+>         return None
+>     if args.sim != "pas" or args.scenario != "S3":
+>         return "--kill_as_termination is defined for pas S3 only"
+>     if args.reward_mode not in ("dnorm", "absclip"):
+>         return "--kill_as_termination applies to the harmonized reward (dnorm/absclip)"
+>     if getattr(args, "cf_vec", False):
+>         return "--kill_as_termination is not supported under --cf_vec"
+>     return None
+655c732
+<               gpb_fixed_target=False, spawn_jitter=0.0, env_factory=None, course_params=None):
+---
+>               gpb_fixed_target=False, spawn_jitter=0.0, env_factory=None, course_params=None, kill_as_termination=False):
+698c775
+<     e = HarmonizedReward(e, sim, scenario, reward_mode=reward_mode, course_params=course_params)
+---
+>     e = HarmonizedReward(e, sim, scenario, reward_mode=reward_mode, course_params=course_params, kill_as_termination=kill_as_termination)
+865a943,944
+>     ap.add_argument("--kill_as_termination", action="store_true",
+>                     help="label flip (prereg/labelflip/PREREG.md), harmonized reward (dnorm/absclip), S3 only: emit a tilt/bounds/arena kill (an env truncation before the env's own horizon) as terminated=True instead of truncated=True; the timeout stays a truncation. The reward (the -30 included) is unchanged. Unset (every reported run) = the env's own flags")
+884a964,966
+>     err = check_label_switch_args(args)
+>     if err:
+>         ap.error(err)
+936c1018,1019
+<                                  spawn_jitter=args.spawn_jitter, course_params=course_params)
+---
+>                                  spawn_jitter=args.spawn_jitter, course_params=course_params,
+>                                  kill_as_termination=args.kill_as_termination)
+1153a1237,1239
+>     label_switch = label_switch_record(args, venv, eval_env)
+>     if label_switch is not None:
+>         meta["label_switch"] = label_switch

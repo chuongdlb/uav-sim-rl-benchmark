@@ -1,0 +1,31 @@
+--- /<home-A>/uav/flightmare/flightlib/src/dynamics/quadrotor_dynamics.cpp	2026-04-01 22:48:48.000000000 +0700
++++ src/dynamics/quadrotor_dynamics.cpp	2026-09-11 23:03:28.802461279 +0700
+@@ -180,6 +180,28 @@
+ 
+     // update relevant variables
+     updateInertiaMarix();
++
++    // --- harmonized-protocol v6 additions -------------------------------------------------
++    // (1) Optional explicit diagonal inertia. Without this, J is ALWAYS derived as
++    //     mass/12 * arm_l^2 * diag(4.5,4.5,7), which forces Jxx == Jyy and cannot reproduce a
++    //     reference airframe with unequal roll/pitch inertia (cf21B_500: 2.5e-5 vs 2.8e-5).
++    //     Absent from the yaml, behaviour is byte-identical to before.
++    if (params["quadrotor_dynamics"]["inertia"]) {
++      std::vector<Scalar> inertia =
++        params["quadrotor_dynamics"]["inertia"].as<std::vector<Scalar>>();
++      if (inertia.size() == 3) {
++        J_ = Vector<3>(inertia[0], inertia[1], inertia[2]).asDiagonal();
++        J_inv_ = J_.inverse();
++      }
++    }
++
++    // (2) thrust_max_ was set once in the constructor from the DEFAULT motor_omega_max (2000) and
++    //     never recomputed here, so a yaml motor_omega_max was silently ignored by the clamp.
++    //     Dormant while the commanded ceiling stayed below 11.22 N; binds as soon as thrust is raised.
++    thrust_max_ = motor_omega_max_ * motor_omega_max_ * thrust_map_(0) +
++                  motor_omega_max_ * thrust_map_(1) + thrust_map_(2);
++    // --------------------------------------------------------------------------------------
++
+     return valid();
+   } else {
+     return false;

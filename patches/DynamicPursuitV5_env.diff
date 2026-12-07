@@ -1,0 +1,51 @@
+87,88c87,89
+<         self.obstacle_positions = centres.copy()
+<         self.obstacle_prev_positions = centres.copy()
+---
+>         self._clear_spawn_obstacles()             # s8-spawnfix: no obstacle may sit on the drone's spawn at the first control step
+>         self.obstacle_positions = self.obstacle_centers.copy()
+>         self.obstacle_prev_positions = self.obstacle_centers.copy()
+90a92,134
+>     # ---- s8-spawnfix (the PI 2026-11-27) --------------------------------------------------------------------------------------------------------------------------
+>     # The re-drawn obstacle field (docstring item 5) is ground-anchored full-height cylinders measured in XY, and the drone spawns at the arena centre. An obstacle whose
+>     # position after the first control-step update lies within OBSTACLE_RADIUS + OBSTACLE_COLLISION_DISTANCE of the spawn ends the episode at step 1 (-150, obstacle_collision:
+>     # DynamicPursuitPPO_env L577-581, L623-628): about one reset in five. The other four stacks' S8 reset code has no spawn-clearance rule (fm _reset_obstacles, cf
+>     # _resample_obstacles_for_indices, IsaacLab s8 env, pas: read 2026-11-27), so the clearance is gpb's own collision geometry plus the spawn jitter and a margin:
+>     #     SPAWN_CLEARANCE = OBSTACLE_RADIUS 0.3 + OBSTACLE_COLLISION_DISTANCE 0.25 + SPAWN_JITTER_M 0.1 * sqrt(2) + SPAWN_MARGIN_M 0.1 = 0.7914 m.
+>     # Only an obstacle inside the clearance is re-drawn, from the SAME ranges (oscillators U(-4, 4)^2, orbiters U(-3, 3)^2 around the arena centre), from a child generator spawned
+>     # from self._field_rng (Generator.spawn advances no draw of the parent stream), so every reset that was already clear keeps its layout, and every later reset of a seeded
+>     # sequence draws exactly what it drew before. Reward, termination, motion and every other draw are untouched.
+>     SPAWN_JITTER_M = 0.1
+>     SPAWN_MARGIN_M = 0.1
+> 
+>     @property
+>     def SPAWN_CLEARANCE(self):
+>         return self.OBSTACLE_RADIUS + self.OBSTACLE_COLLISION_DISTANCE + self.SPAWN_JITTER_M * np.sqrt(2.0) + self.SPAWN_MARGIN_M
+> 
+>     def _xy_after_first_update(self, i):
+>         """XY position obstacle i has after the first `_updateObstacles` (the base class's own formulas, without its side effects)."""
+>         c = self.obstacle_centers[i]
+>         if self.obstacle_motion_type[i] == 'oscillate':
+>             ph = self.obstacle_phases[i] + self.obstacle_speeds[i] * self.CTRL_TIMESTEP / max(self.obstacle_amplitudes[i], 0.01)
+>             xy = np.array(c[:2], dtype=np.float64)
+>             xy[self.obstacle_axes[i]] += self.obstacle_amplitudes[i] * np.sin(ph * 2 * np.pi)
+>             return xy
+>         ang = self.obstacle_angles[i] + self.obstacle_speeds[i] * self.CTRL_TIMESTEP / max(self.obstacle_orbit_radii[i], 0.01)
+>         return np.array([c[0] + self.obstacle_orbit_radii[i] * np.cos(ang), c[1] + self.obstacle_orbit_radii[i] * np.sin(ang)], dtype=np.float64)
+> 
+>     def _clear_spawn_obstacles(self):
+>         spawn = np.asarray(self.INIT_XYZS[0][:2], dtype=np.float64)
+>         redraws = 0
+>         for i in range(self.NUM_MOVING_OBSTACLES):
+>             tries = 0
+>             while float(np.linalg.norm(self._xy_after_first_update(i) - spawn)) < self.SPAWN_CLEARANCE:
+>                 child = self._field_rng.spawn(1)[0]
+>                 half = 4.0 if i < 5 else 3.0
+>                 self.obstacle_centers[i, :2] = self.ARENA_CENTRE[:2] + child.uniform(-half, half, 2)
+>                 redraws += 1
+>                 tries += 1
+>                 if tries > 1000:
+>                     raise RuntimeError("s8-spawnfix: no clear obstacle centre found in 1000 draws")
+>         self.last_reset_spawn_redraws = redraws
+>         self.spawn_redraws_total = getattr(self, "spawn_redraws_total", 0) + redraws
+> 

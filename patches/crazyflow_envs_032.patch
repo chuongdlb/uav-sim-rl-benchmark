@@ -1,0 +1,119 @@
+diff -ru '--exclude=__pycache__' '--exclude=*.prefix_*' '--exclude=tests' uav/crazyflow_envs/base_env.py uav_cf032/crazyflow_envs/base_env.py
+--- uav/crazyflow_envs/base_env.py	2026-04-05 06:01:13.000000000 +0700
++++ uav_cf032/crazyflow_envs/base_env.py	2026-09-05 23:35:36.243204746 +0700
+@@ -86,10 +86,11 @@
+     def _build_sim(self):
+         """Create the CrazyFlow Sim instance."""
+         from crazyflow import Sim
+-        from crazyflow.control.control import Control
++        from crazyflow.control import Control
+ 
+         self._sim = Sim(
+             n_worlds=1,
++            drone="cf2x_L250",
+             n_drones=1,
+             control=Control.attitude,
+             freq=self.SIM_FREQ,
+@@ -142,9 +143,33 @@
+     # Gymnasium interface
+     # ------------------------------------------------------------------
+ 
++    def _init_rotors_at_hover(self):
++        """Start the rotors at the speed whose thrust balances weight.
++
++        crazyflow 0.3.x integrates rotor dynamics and resets rotor speed to zero, so a freshly
++        reset drone free-falls for roughly 0.4 s while the rotors spin up. The benchmark spawns
++        the drone at rest in hover (the 0.0.2 plant applied the commanded thrust instantly), so
++        the reset puts every rotor at the hover speed solved from the model's own thrust map.
++        """
++        import numpy as np
++        import jax.numpy as jnp
++        d = self._sim.data
++        s = d.states
++        if not hasattr(s, "rotor_vel"):
++            return
++        p = d.params
++        mass = float(np.asarray(p.mass).ravel()[0])
++        g = abs(float(np.asarray(p.gravity_vec).ravel()[2]))
++        c = np.asarray(p.rpm2thrust).ravel()          # per-rotor thrust = c0 + c1 r + c2 r^2
++        target = mass * g / s.rotor_vel.shape[-1]
++        a, b, c0 = float(c[2]), float(c[1]), float(c[0]) - target
++        r = (-b + np.sqrt(b * b - 4.0 * a * c0)) / (2.0 * a)
++        self._sim.data = d.replace(states=s.replace(rotor_vel=jnp.full_like(s.rotor_vel, r)))
++
+     def reset(self, seed=None, options=None):
+         super().reset(seed=seed, options=options)
+         self._sim.reset()
++        self._init_rotors_at_hover()
+         self.step_count = 0
+         self._on_reset()
+         obs = self._compute_obs()
+@@ -160,6 +185,8 @@
+ 
+         # Convert to JAX and apply attitude control
+         ctrl = jnp.array(phys_action, dtype=jnp.float32).reshape(1, 1, 4)
++        # crazyflow 0.3.x attitude layout is [roll, pitch, yaw, thrust]; the envs emit the 0.0.2 layout [thrust, roll, pitch, yaw]
++        ctrl = ctrl[..., [1, 2, 3, 0]]
+         self._sim.attitude_control(ctrl)
+         self._sim.step(n_steps=self._steps_per_ctrl)
+ 
+diff -ru '--exclude=__pycache__' '--exclude=*.prefix_*' '--exclude=tests' uav/crazyflow_envs/vec_env.py uav_cf032/crazyflow_envs/vec_env.py
+--- uav/crazyflow_envs/vec_env.py	2026-04-13 09:45:58.000000000 +0700
++++ uav_cf032/crazyflow_envs/vec_env.py	2026-09-05 23:35:36.243402417 +0700
+@@ -90,11 +90,12 @@
+     def _build_sim(self):
+         """Create the shared Sim instance with n_worlds=n_envs on GPU."""
+         from crazyflow import Sim
+-        from crazyflow.control.control import Control
++        from crazyflow.control import Control
+         import jax.numpy as jnp
+ 
+         self._sim = Sim(
+             n_worlds=self.n_envs,
++            drone="cf2x_L250",
+             n_drones=1,
+             control=Control.attitude,
+             freq=self.SIM_FREQ,
+@@ -182,9 +183,33 @@
+     # SB3 VecEnv interface
+     # ------------------------------------------------------------------
+ 
++    def _init_rotors_at_hover(self):
++        """Start the rotors at the speed whose thrust balances weight.
++
++        crazyflow 0.3.x integrates rotor dynamics and resets rotor speed to zero, so a freshly
++        reset drone free-falls for roughly 0.4 s while the rotors spin up. The benchmark spawns
++        the drone at rest in hover (the 0.0.2 plant applied the commanded thrust instantly), so
++        the reset puts every rotor at the hover speed solved from the model's own thrust map.
++        """
++        import numpy as np
++        import jax.numpy as jnp
++        d = self._sim.data
++        s = d.states
++        if not hasattr(s, "rotor_vel"):
++            return
++        p = d.params
++        mass = float(np.asarray(p.mass).ravel()[0])
++        g = abs(float(np.asarray(p.gravity_vec).ravel()[2]))
++        c = np.asarray(p.rpm2thrust).ravel()          # per-rotor thrust = c0 + c1 r + c2 r^2
++        target = mass * g / s.rotor_vel.shape[-1]
++        a, b, c0 = float(c[2]), float(c[1]), float(c[0]) - target
++        r = (-b + np.sqrt(b * b - 4.0 * a * c0)) / (2.0 * a)
++        self._sim.data = d.replace(states=s.replace(rotor_vel=jnp.full_like(s.rotor_vel, r)))
++
+     def reset(self) -> np.ndarray:
+         """Reset all worlds and return initial observations."""
+         self._sim.reset()
++        self._init_rotors_at_hover()
+         self._step_counts[:] = 0
+         self._on_reset_all()
+         pos, rpy, vel, ang_vel = self._get_states_all()
+@@ -206,6 +231,8 @@
+         phys     = self._ACT_LOW + (clipped + 1.0) * 0.5 * (self._ACT_HIGH - self._ACT_LOW)
+ 
+         ctrl = jnp.array(phys, dtype=jnp.float32).reshape(self.n_envs, 1, 4)
++        # crazyflow 0.3.x attitude layout is [roll, pitch, yaw, thrust]; the envs emit the 0.0.2 layout [thrust, roll, pitch, yaw]
++        ctrl = ctrl[..., [1, 2, 3, 0]]
+         self._sim.attitude_control(ctrl)
+         self._sim.step(n_steps=self._steps_per_ctrl)
+         self._step_counts += 1

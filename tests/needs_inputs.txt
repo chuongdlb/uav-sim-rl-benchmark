@@ -1,0 +1,3 @@
+tests/analysis/test_emit_rubric_table.py
+tests/analysis/test_plot_v6_profile.py
+tests/analysis/test_plot_v6_rubric.py

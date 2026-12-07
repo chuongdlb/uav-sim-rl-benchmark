@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "uav-sim-rl-benchmark: source code for an empirical study of reinforcement learning for UAV control across five simulators"
+authors:
+  - family-names: "Dang-Le-Bao"
+    given-names: "Chuong"
+  - family-names: "Nguyen-Duong-Hoang"
+    given-names: "Phuc"
+  - family-names: "Phan-Van"
+    given-names: "Tai"
+  - family-names: "Van Huynh"
+    given-names: "Dang"
+  - family-names: "Le-Trung"
+    given-names: "Quan"
+repository-code: "https://github.com/chuongdlb/uav-sim-rl-benchmark"
+license: MIT

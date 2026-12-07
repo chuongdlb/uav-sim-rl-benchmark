@@ -1,0 +1,105 @@
+# diff harness/cpu/trainers/ablation_train.5270168c.py labelflip/fm/ablation_train.py
+294c294
+<     def __init__(self, env, sim, scenario, reward_mode="dnorm"):
+---
+>     def __init__(self, env, sim, scenario, reward_mode="dnorm", kill_as_truncation=False):
+297a298,300
+>         # label flip (prereg/labelflip/PREREG.md): False (the default) leaves the env's flags exactly as every reported run trained on them.
+>         self.kill_as_truncation = bool(kill_as_truncation)
+>         self.n_kill_relabelled = self.n_end_env_terminated = self.n_end_env_truncated = 0
+350a354,361
+>         if self.kill_as_truncation:
+>             self.n_end_env_terminated += int(bool(term))
+>             self.n_end_env_truncated += int(bool(trunc))
+>             t2, r2 = kill_flags_trunc(bool(term), bool(trunc))
+>             if (t2, r2) != (bool(term), bool(trunc)):
+>                 self.n_kill_relabelled += 1
+>                 info["harm_kill_relabelled"] = True
+>             term, trunc = t2, r2
+351a363,424
+> 
+> 
+> def kill_flags_trunc(terminated, truncated):
+>     """The label-flip switch of Flightmare S3 (prereg/labelflip/PREREG.md), pure. With `--kill_as_truncation` ON an env TERMINATION is emitted as a TRUNCATION. On Flightmare S3 a termination is always a kill
+>     (bounds, floor, ceiling, tilt, base crash); the env sets `truncated` at its horizon and never terminates on success. A step that is both stays as it is."""
+>     if terminated and not truncated:
+>         return False, True
+>     return terminated, truncated
+> 
+> 
+> def _find_harmonized(env):
+>     """The HarmonizedReward instance inside a wrapper chain (None if there is none)."""
+>     seen = 0
+>     while env is not None and seen < 32:
+>         if isinstance(env, HarmonizedReward):
+>             return env
+>         env, seen = getattr(env, "env", None), seen + 1
+>     return None
+> 
+> 
+> def _label_read(venv, names):
+>     """{name: [value of env 0, env 1, ...]} of the HarmonizedReward of EVERY env of a vec env. An in-process vec env (DummyVecEnv) is read through its wrapper chains;
+>     a vec env whose envs live in child processes (SubprocVecEnv: the pas path) is asked with get_attr, which walks the child's wrapper chain. A missing attribute raises."""
+>     envs = getattr(venv, "envs", None)
+>     if envs:
+>         ws = [_find_harmonized(e) for e in envs]
+>         if any(w is None for w in ws):
+>             raise LookupError("no HarmonizedReward in a wrapper chain")
+>         return {n: [getattr(w, n) for w in ws] for n in names}
+>     return {n: list(venv.get_attr(n)) for n in names}
+> 
+> 
+> def label_switch_record(args, train_env, eval_env):
+>     """meta.json "label_switch" for a run that set the switch (None for a default run, whose meta keeps its exact key set). What the run asked for, and what it flew,
+>     read back off the live objects of every training env and every evaluation env. Never raises."""
+>     if not getattr(args, "kill_as_truncation", False):
+>         return None
+>     rec = {"requested": {"kill_as_truncation": True}, "live": {}, "errors": []}
+>     names = ["kill_as_truncation", "n_kill_relabelled", "n_end_env_terminated", "n_end_env_truncated"]
+>     for tag, venv in (("train", train_env), ("eval", eval_env)):
+>         try:
+>             v = _label_read(venv, names)
+>             rec["live"][tag + "_flag"] = [bool(x) for x in v["kill_as_truncation"]]
+>             for k in names[1:]:
+>                 rec["live"][tag + "_" + k + "_per_env"] = [int(x) for x in v[k]]
+>                 rec["live"][tag + "_" + k] = int(sum(v[k]))
+>         except Exception as e:                   # noqa: BLE001  (never fail a finished run over provenance)
+>             rec["errors"].append(f"{tag} env: {type(e).__name__}: {e}")
+>     return rec
+> 
+> 
+> def check_label_switch_args(args):
+>     """Return an error message for an unusable label switch invocation, else None."""
+>     if not getattr(args, "kill_as_truncation", False):
+>         return None
+>     if args.sim != "fm" or args.scenario != "S3":
+>         return "--kill_as_truncation is defined for fm S3 only"
+>     if args.reward_mode not in ("dnorm", "absclip"):
+>         return "--kill_as_truncation applies to the harmonized reward (dnorm/absclip)"
+>     if getattr(args, "cf_vec", False):
+>         return "--kill_as_truncation is not supported under --cf_vec"
+>     return None
+425c498
+<               gpb_fixed_target=False, spawn_jitter=0.0, env_factory=None):
+---
+>               gpb_fixed_target=False, spawn_jitter=0.0, env_factory=None, kill_as_truncation=False):
+468c541
+<     e = HarmonizedReward(e, sim, scenario, reward_mode=reward_mode)
+---
+>     e = HarmonizedReward(e, sim, scenario, reward_mode=reward_mode, kill_as_truncation=kill_as_truncation)
+615a689,690
+>     ap.add_argument("--kill_as_truncation", action="store_true",
+>                     help="label flip (prereg/labelflip/PREREG.md), harmonized reward (dnorm/absclip), S3 only: emit every termination of Flightmare S3 (every one is a kill) as truncated=True instead of terminated=True. The reward (the -30 included) is unchanged. Unset (every reported run) = the env's own flags")
+621a697,699
+>     err = check_label_switch_args(args)
+>     if err:
+>         ap.error(err)
+670c748,749
+<                                  spawn_jitter=args.spawn_jitter)
+---
+>                                  spawn_jitter=args.spawn_jitter,
+>                                  kill_as_truncation=args.kill_as_truncation)
+870a950,952
+>     label_switch = label_switch_record(args, venv, eval_env)
+>     if label_switch is not None:
+>         meta["label_switch"] = label_switch

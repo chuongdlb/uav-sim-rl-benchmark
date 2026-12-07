@@ -1,0 +1,34 @@
+# PREREG: gpb S8 PPO on the spawn-fixed env (the PI's word, 2026-11-27)
+
+## 1. Question
+In the S8 reset of the gym-pybullet canonical pursuit env, an obstacle drawn onto the drone's spawn point ends the episode at step 1 (`obstacle_collision`, -150) in about one reset in five (measured 2026-11-27: 566 of 3 000 zero-action resets, 19%; the stored matrix finals show min_ep_len 1 in all 10 gpb S8 runs). Does the gpb S8 row change when no episode is lost at reset?
+
+## 2. Fix (one file, one change)
+`DRL-Drones/envs/DynamicPursuitV5_env.py` (S8 reset mixin, used by both `DynamicPursuitV5Aviary` (PPO) and `DynamicPursuitV5TD3Aviary` (TD3)): after the obstacle centres are re-drawn, any obstacle whose XY position after the first control-step update lies within SPAWN_CLEARANCE of the drone's spawn point is re-drawn, from the same ranges (oscillators U(-4, 4)^2, orbiters U(-3, 3)^2 around the arena centre), until clear.
+SPAWN_CLEARANCE = OBSTACLE_RADIUS 0.3 + OBSTACLE_COLLISION_DISTANCE 0.25 + spawn jitter 0.1 sqrt(2) + margin 0.1 = 0.7914 m. fm, cf, IsaacLab and pas S8 have no spawn-clearance rule (read: fm `_reset_obstacles`, cf `_resample_obstacles_for_indices`, IsaacLab `s8_dynamic_pursuit/env.py`, pas `dynamic_pursuit.py`), so the clearance is gpb's own collision geometry. The re-draw uses a child generator spawned from `_field_rng` (`Generator.spawn`), which advances no draw of the parent stream: a reset that was already clear keeps its layout, and every later reset of a seeded sequence draws what it drew before. Reward, termination, obstacle motion and every other draw are unchanged. The old tree `~/uav_v6` is untouched; the fixed file lives in `~/uav_gpbs8fix`, a hard-link copy of `~/uav_v6` with this one file replaced (sha256 of the fixed file in the diff directory).
+
+## 3. Proofs (before any run; `data/test_compare.txt`)
+10 000 seeded resets (seed 1000 + i) and a 1 000-reset bare sequence (the evaluator's sequence), on the old and the new tree, matrix builder `build_env`:
+- step-1 obstacle collisions under zero action: old 566 of 3 000 and 192 of 1 000; new 0 and 0.
+- re-draws: 4 389 on 3 478 of the 10 000 seeded resets; 436 on 347 of the 1 000 sequence resets.
+- every reset with no re-draw: centres identical to the old env (6 522 of 6 522 seeded, 653 of 653 sequence); target spawn identical on all 10 000.
+Contract stamp: new gpb S8 contract hash b7e8165b5b1071c9 (old 4eac6643641775a5 stays recorded for the existing cells). 16 000-step smoke against the matrix twin `gpb_S8_ppo_s1` (`data/smoke_meta.json`, `data/matrix_twin_meta.json`): 79 fields equal, 11 different, all declared: the env module sha256 and the contract hash, `uav_root` (3 path fields), `timesteps`, `steps_per_s`, `wall_clock_h`, `best_eval_reward`, and `sim_library` (a recording difference: the smoke resolved the distribution metadata "2.0.0", the 5 M run recorded "unversioned __init__.py"; the file is byte-identical).
+
+Layout distribution (audit point, maintainer 27-11): at the 0.79 m clearance 35% of the seeded resets (3 478 of 10 000) have at least one obstacle re-drawn, more than the 18-23% of resets that collided at step 1, because the clearance also removes obstacles that would pass within 0.79 m of the spawn without an immediate collision. The layout distribution of the fixed env is therefore the old one conditioned on a clear spawn (each obstacle's first-step position at least 0.79 m from the spawn), not the old one minus its colliding resets.
+The other stacks' S8 have no keep-out rule, and the min_ep_len scan of all 1 820 resultsV4 payloads shows no reset-time collisions on them (only the single-seed pas S5 PPO s4 and pas S3 TD3 s4 runs and the IL native-wrench arm are flagged, each a policy effect by its per-seed pattern).
+
+## 4. Runs
+gpb S8 PPO seeds 1-5, the matrix recipe exactly: `ablation_train.py --sim gpb --scenario S8 --algo ppo --seed s --timesteps 5000000 --reward_mode task --device cpu --spawn_jitter 0.1` from the s578_trial harness (md5-pinned), names `gpb_S8_ppo_s{seed}_spawnfix`, `gpb_S8_ppo_s{seed}_spawnfix` periodic checkpoints kept (ladder), final and best scored at eval seed 900, 100 episodes, jitter 0.1; then, after the five runs: eval seeds 901 and 902 (finals), the PID reference (sighted fixed) on the fixed env, and survival M on S8 on the fixed tree. Host: host_A, one or two runs at a time on CPUs the TD3 cf pool has freed. TD3 later, on the PI's word. Nothing goes into resultsV3/V4.
+
+## 5. Reading
+Per-seed final and best scores of the fixed env against the five matrix gpb S8 PPO seeds: the paper's detection rule (exact permutation, p < 0.05 and |difference| >= 10 points); not detected is not equality. Episodes lost at reset are zero by construction in the new env, so the ceiling moves from about 81% to 100%.
+
+## 6. Not claimed
+That the fix explains the whole of the gpb S8 gap to the other stacks; that other scenarios' reset collisions are absent (not checked for gpb S5/S6).
+
+## Amendment 1 (2026-11-27, before the first host_E run): a second host for the five runs
+The PI's word (relayed by the maintainer): the five PPO seeds run on his host_E VM (AMD EPYC-Rome, 1 core / 2 threads, 3.4 GB, nothing else of mine on it; his other containers stopped by the maintainer at his word, not touched by me), instead of waiting for free host_A CPUs. The host_A launcher is stopped. Everything else in sections 2-5 stands.
+- **Interpreter:** a venv under `/<home-C>/uav_gpbs8fix` built with uv: Python 3.12.13 (uv standalone build of 2026-08-07, the host_A one is of 2026-06-23), every distribution of the host_A gpb venv at the same version (numpy 1.26.4, gymnasium 0.28.1, stable_baselines3 2.3.2, pybullet 3.2.7 built from source on the VM, scipy, pandas, ...). One difference: torch is the CPU build `2.12.1+cpu` (host_A: `2.12.1+cu130`); training is `--device cpu` on both. SB3 2.3.2 is the gpb version the paper already discloses.
+- **Tree:** the exact `uav_gpbs8fix` tree minus `flightmare/` and the 5 GB venv; the fixed env file sha256 74836cfe82b4cd96… equals host_A's; the three flightmare data files the gpb stamp digests (`flightgym.so`, `quadrotor_env.yaml`, `vec_env.yaml`) are copied, and the contract stamp computed on the VM equals `b7e8165b5b1071c9`.
+- **Smoke (16 000 steps, `data/host_E_smoke_meta.json`) against the host_A smoke:** 13 differing fields before the three data files were copied, after which the stamp matches; the rest are declared: host paths (5), `python_exe`, `sim_library` (the VM recorded "unversioned __init__.py sha256:737d759edb43e999", the host_A smoke "2.0.0"), `steps_per_s` (47.3 vs 110.8), `wall_clock_h`.
+- **Host effect:** CPU training repeats within a host, not across hosts; the host is recorded per run (names `gpb_S8_ppo_s{seed}_spawnfix_host_E`) and the readout lists it. One run at a time, 1 thread, peak RSS measured at 0.62 GiB (memory gate 1150 MiB available), `nice 10`.

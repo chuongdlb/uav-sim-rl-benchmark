@@ -1,0 +1,89 @@
+--- a/train_v6_isaac_sb3.py
++++ b/train_v6_isaac_sb3.py
+@@ -63,7 +63,11 @@
+ parser.add_argument("--seed", type=int, default=1)
+ parser.add_argument("--spawn_jitter", type=float, default=0.0,
+                     help="per-axis spawn perturbation in metres, at TRAINING. v6 trains and evaluates on the same distribution.")
+-parser.add_argument("--reward_mode", choices=["dnorm", "absclip"], default="absclip")
++parser.add_argument("--reward_mode", choices=["dnorm", "absclip", "course"], default="absclip")
++# The course reward arm, S4/S6/S7 only (il_course_arm.py beside this
++# file). The magnitudes are part of the objective and go into meta.json; defaults = COURSE_DEFAULTS.
++for _k in ("K_P", "G", "C", "c_rem", "F"):
++    parser.add_argument(f"--course_{_k}", type=float, default=None)
+ parser.add_argument("--native", action="store_true", help="skip v5 harmonization (debug)")
+ parser.add_argument("--num_obstacles", type=int, default=None,
+                     help="override cfg.num_obstacles (S6 harmonized cells: 15 -- the deployed "
+@@ -191,7 +195,7 @@
+     env._obs_z_range[ids] = env._s7_canon_z
+ 
+ 
+-def install_v5(EnvClass, reward_mode, avoid=False):
++def install_v5(EnvClass, reward_mode, avoid=False, course_params=None):
+     """Monkeypatch _get_rewards/_reset_idx to the harmonized v5 reward (GPU tensors).
+     Byte-identical to train_v5_isaac.py so SB3 and skrl runs share one reward.
+ 
+@@ -232,6 +236,8 @@
+         # S2, S3 and S5 have no such state, so this is a no-op there. Matches the canonical
+         # train_v5_isaac_sb3_il6s4.py, which is what runs_il6s4fix / runs_il6s8fix were trained on.
+         _ = orig_rewards(self)   # side effects only: gate/catch/hover/collision/success flags
++        if course_rewards is not None:        # course arm: the counters above are the post-step state
++            return course_rewards(self)
+         pos = torch.as_tensor(self._robot.data.root_pos_w)
+         vel = torch.as_tensor(self._robot.data.root_lin_vel_b)
+         quat = torch.as_tensor(self._robot.data.root_quat_w)
+@@ -314,6 +320,11 @@
+         return r
+     EnvClass._reset_idx = _reset_idx
+     EnvClass._get_rewards = _get_rewards
++    course_rewards = None
++    if reward_mode == "course":
++        # after the v5 _reset_idx (S7 canonical maze) is in place, so the course reset wraps it
++        import il_course_arm
++        course_rewards, _ = il_course_arm.install_course(EnvClass, avoid, course_params, euler_xyz_from_quat)
+ 
+ spec = gym.spec(args.task)
+ mod_name, cls_name = spec.kwargs["env_cfg_entry_point"].split(":")
+@@ -343,9 +354,26 @@
+ emod, ecls = spec.entry_point.split(":")
+ EnvClass = getattr(importlib.import_module(emod), ecls)
+ AVOID = any(k in args.task for k in ("-S5-", "-S6-", "-S7-"))
++COURSE_PARAMS = None
++_course_given = {k: getattr(args, f"course_{k}") for k in ("K_P", "G", "C", "c_rem", "F")
++                 if getattr(args, f"course_{k}") is not None}
++if args.reward_mode == "course":
++    sys_path_here = os.path.dirname(os.path.abspath(__file__))
++    import sys as _sys_c
++    if sys_path_here not in _sys_c.path:
++        _sys_c.path.insert(0, sys_path_here)
++    import il_course_arm
++    if args.native:
++        raise SystemExit("--reward_mode course cannot run --native")
++    if not any(k in args.task for k in il_course_arm.COURSE_TASKS):
++        raise SystemExit(f"--reward_mode course is defined for S4/S6/S7 only, not {args.task}")
++    COURSE_PARAMS = il_course_arm.course_params_resolved(_course_given)
++    note(f"il_course_arm={il_course_arm.__file__}")
++elif _course_given:
++    raise SystemExit(f"--course_* flags need --reward_mode course (got {args.reward_mode})")
+ if not args.native:
+-    install_v5(EnvClass, args.reward_mode, avoid=AVOID)
+-    note(f"v5_installed avoid={AVOID}")
++    install_v5(EnvClass, args.reward_mode, avoid=AVOID, course_params=COURSE_PARAMS)
++    note(f"v5_installed avoid={AVOID} reward_mode={args.reward_mode} course_params={COURSE_PARAMS}")
+ 
+ def install_spawn_jitter(raw_env, jitter, seed):
+     """Perturb the drone spawn by U(-j, +j) m per axis on every reset.
+@@ -511,6 +539,14 @@
+                 learning_rate=1e-3, buffer_size=300_000, learning_starts=10_000,
+                 tau=0.005, gamma=0.99, train_freq=[1, "step"],
+                 gradient_steps=args.num_envs, action_noise_sigma=0.1)
++if COURSE_PARAMS is not None:           # course arm only: harmonized metas keep their exact key set
++    meta["course_params"] = COURSE_PARAMS
++    meta.update(il_course_arm.course_diagnostics(gym_env.unwrapped))
++    try:
++        import hashlib as _hl
++        meta["il_course_arm_sha256"] = _hl.sha256(open(il_course_arm.__file__, "rb").read()).hexdigest()
++    except Exception as e:                                # never lose a finished run to provenance
++        meta["il_course_arm_sha256"] = f"unreadable: {type(e).__name__}"
+ # Defect 9: this trainer never stamped its meta, so Gate 7's "contract_hash present in all" covered
+ # EVAL payloads only -- which is exactly how the alpha=121 IsaacLab re-score came to be run against a
+ # halved plant without anything catching it. The stamp reads the plant out of sys.modules after the
